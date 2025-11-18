@@ -1,0 +1,48 @@
+def reconcile(gs1_stream, gs2_stream):
+    buffer = []
+
+    # 1: collect packets from all stations in a small rolling window
+    for pkt in merge_streams(gs1_stream, gs2_stream):
+
+        buffer.append(pkt)
+
+        # 2: determine cutoff based on watermark
+        cutoff = now() - WATERMARK
+
+        # packets safe to emit
+        ready = [p for p in buffer if p.received_time <= cutoff]
+
+        if not ready:
+            continue
+
+        # 3: group by sequence number
+        by_seq = {}
+        for p in ready:
+            seq = p.get("seq")
+            if seq not in by_seq:
+                by_seq[seq] = []
+            by_seq[seq].append(p)
+
+        final = []
+
+        # 4: dedupe: pick the best packet per seq
+        for seq, pkts in by_seq.items():
+            best = pick_best_packet(pkts)
+            final.append(best)
+
+        # 5: sort sequenced packets
+        sequenced = [p for p in final if p.get("seq") is not None]
+        sequenced.sort(key=lambda p: p.seq)
+
+        # 6: append non-sequenced packets sorted by timestamp
+        noseq = [p for p in final if p.get("seq") is None]
+        noseq.sort(key=lambda p: p.timestamp)
+
+        unified = sequenced + noseq
+
+        # 7: yield unified packets
+        for p in unified:
+            yield p
+
+        # 8: remove emitted packets from buffer
+        buffer = [p for p in buffer if p not in ready]
